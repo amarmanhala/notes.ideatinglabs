@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "npm run build && node scripts/preview-local-auth.mjs",
+    "dev": "VITE_LOCAL_DEMO_REFINEMENT=true npm run build && node scripts/preview-local-auth.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

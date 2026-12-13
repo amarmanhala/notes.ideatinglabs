@@ -44,6 +44,8 @@ npm run dev
 
 Open [the local preview](http://127.0.0.1:4174) and choose **Get started** to open the editor. For local sign-in testing, run `VITE_AUTH_ENABLED=true npm run dev`. The preview uses temporary D1 storage and prints test codes in the terminal.
 
+For the local AI demo, set the server-only `OPENAI_API_KEY` in `.env.local` and run `npm run dev`. Write a short paragraph and press Enter to refine it. The preview accepts up to 20 model calls per run on loopback only.
+
 ## Check the project
 
 ```bash

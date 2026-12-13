@@ -166,7 +166,8 @@ function WritingPage() {
 
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00`)) || dayKey(new Date(`${date}T12:00:00`)) !== date)) return <Navigate to="/today" replace />
 
-  const writingEditor = <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={session?.hostedAi ? paragraph => refinement.complete(paragraph) : undefined} refiningParagraphs={refining.pending} />
+  const localDemoRefinement = import.meta.env.VITE_LOCAL_DEMO_REFINEMENT === 'true' && window.location.hostname === '127.0.0.1'
+  const writingEditor = <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={session?.hostedAi || localDemoRefinement ? paragraph => refinement.complete(paragraph) : undefined} refiningParagraphs={refining.pending} />
 
   return (
     <main className="flex h-dvh w-screen overflow-hidden bg-surface text-primary">
