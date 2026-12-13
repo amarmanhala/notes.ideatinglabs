@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@openai/apps-sdk-ui/components/Button'
 import { Textarea } from '@openai/apps-sdk-ui/components/Textarea'
 import { X } from '@openai/apps-sdk-ui/components/Icon'
-import { API_BASE, getAccessToken } from './authClient'
+import { accountRequest } from './authClient'
 
 export function FeedbackCard({ userId, onClose }: { userId: string; onClose?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -24,14 +24,7 @@ export function FeedbackCard({ userId, onClose }: { userId: string; onClose?: ()
     if (attempt.current?.message !== text) attempt.current = { id: crypto.randomUUID(), message: text }
     setBusy(true); setStatus('')
     try {
-      const token = await getAccessToken(userId)
-      controller.signal.throwIfAborted()
-      const response = await fetch(`${API_BASE}/api/feedback`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(attempt.current), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Unable to send feedback. Please try again.')
+      await accountRequest('/api/feedback', attempt.current, { userId, signal: controller.signal })
       if (!controller.signal.aborted) { setMessage(''); attempt.current = null; setStatus('Thanks for your feedback!') }
     } catch (error) {
       if (!controller.signal.aborted) setStatus(error instanceof Error && !['TimeoutError', 'TypeError', 'SyntaxError'].includes(error.name) ? error.message : 'Unable to send feedback. Please try again.')

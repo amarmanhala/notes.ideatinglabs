@@ -10,10 +10,11 @@ export type SpeechControlHandle = { cancel: (preserveText?: boolean) => void }
 type Props = {
   ref: Ref<SpeechControlHandle>
   editor: RefObject<WritingEditorHandle | null>
+  userId: string
   onStart: () => void
   onComplete: (paragraphs: Paragraph[]) => void
 }
-export function SpeechControl({ ref, editor, onStart, onComplete }: Props) {
+export function SpeechControl({ ref, editor, userId, onStart, onComplete }: Props) {
   const [phase, setPhase] = useState<SpeechPhase>('idle')
   const [error, setError] = useState('')
   const [levels, setLevels] = useState([0, 0, 0, 0, 0])
@@ -46,7 +47,7 @@ export function SpeechControl({ ref, editor, onStart, onComplete }: Props) {
         setError(preserveText.current ? result.error : 'Notes changed. Speech stopped. Click the mic to try again.')
         if (result.refine) onComplete(paragraphs)
       },
-    })
+    }, userId)
     session.current = active
     void active.start()
   }

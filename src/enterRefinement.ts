@@ -17,6 +17,7 @@ export class EnterRefinement {
   private request: (paragraph: Paragraph, signal: AbortSignal) => Promise<ParagraphBatch>
   apply: (paragraph: Paragraph, result: ParagraphBatch) => void = () => {}
   constructor(request: (paragraph: Paragraph, signal: AbortSignal) => Promise<ParagraphBatch>, scope: string) { this.request = request; this.scope = scope }
+  setRequest(request: (paragraph: Paragraph, signal: AbortSignal) => Promise<ParagraphBatch>) { this.request = request }
   setApply(apply: (paragraph: Paragraph, result: ParagraphBatch) => void) { this.apply = apply }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = () => this.snapshot

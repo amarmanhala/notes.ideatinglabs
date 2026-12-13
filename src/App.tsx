@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Navigate, Route, Routes, useParams, useLocation, useNavigate } from 'react-router'
+import { Navigate, Route, Routes, useParams, useNavigate } from 'react-router'
 import { SpeechControl, type SpeechControlHandle } from './SpeechControl'
 import { RichWritingEditor } from './RichWritingEditor'
 import { HomePage } from './HomePage'
@@ -8,8 +8,9 @@ import { requestRefinement } from './requestRefinement'
 import { DevApiActivity } from './DevApiActivity'
 import { SyncConflictNotice } from './SyncConflictNotice'
 import { noteParagraphs, paragraphResources, refinementMetadata, type RefinedParagraph, type RefinementEdit } from './refinementState'
-import { AuthCallback, RequireApproved, SetPassword } from './AuthPages'
+import { AuthDialog } from './AuthDialog'
 import { useAuth } from './authContext'
+import { AUTH_ENABLED } from './authMode'
 import { accountStorage } from './accountStorage'
 import { AccountMenu } from './AccountMenu'
 import { FeedbackCard } from './FeedbackCard'
@@ -63,8 +64,8 @@ function formatDay(key: string, options: Intl.DateTimeFormatOptions) {
 function WritingPage() {
   const { session } = useAuth()
   const navigate = useNavigate()
-  const userId = session!.user.id
-  const storage = useMemo(() => accountStorage(localStorage, userId), [userId])
+  const userId = session?.user.id
+  const storage = useMemo(() => userId ? accountStorage(localStorage, userId) : localStorage, [userId])
   const { date } = useParams()
   const today = dayKey()
   const selectedDay = date || today
@@ -74,11 +75,15 @@ function WritingPage() {
   const [history, setHistory] = useState(initial.history)
   const historyRef = useRef(history)
   const refinement = useMemo(() => new EnterRefinement(requestRefinement, selectedDay), [selectedDay])
+  useLayoutEffect(() => {
+    refinement.setRequest((paragraph, signal) => requestRefinement(paragraph, signal, userId))
+  }, [refinement, userId])
   const refining = useSyncExternalStore(refinement.subscribe, refinement.getSnapshot)
   const [saveFailed, setSaveFailed] = useState(initial.error)
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(storedTheme)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [authOpen, setAuthOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [view, setView] = useState<CalendarViewMode>('current')
   const [searchQuery, setSearchQuery] = useState('')
@@ -161,6 +166,7 @@ function WritingPage() {
 
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00`)) || dayKey(new Date(`${date}T12:00:00`)) !== date)) return <Navigate to="/today" replace />
 
+  const writingEditor = <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={session?.hostedAi ? paragraph => refinement.complete(paragraph) : undefined} refiningParagraphs={refining.pending} />
 
   return (
     <main className="flex h-dvh w-screen overflow-hidden bg-surface text-primary">
@@ -197,9 +203,11 @@ function WritingPage() {
             <Tooltip content="Close search (Esc)" compact side="bottom"><Button className="ml-1 sm:ml-2" color="secondary" variant="ghost" size="sm" pill={false} onClick={closeSearch}>Done</Button></Tooltip>
             </>}
           </div>
-          <div className={searchOpen ? 'hidden sm:block' : ''}><AccountMenu /></div>
+          {session && <div className={searchOpen ? 'hidden sm:block' : ''}><AccountMenu /></div>}
+          {AUTH_ENABLED && !session && <Button color="secondary" variant="ghost" size="sm" pill={false} onClick={() => setAuthOpen(true)}>Sign in</Button>}
         </div>
       </header>
+      {AUTH_ENABLED && !session && authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
       {downloadError && <div className="shrink-0 px-6 pt-4"><Alert color="danger" title="Unable to download" description={downloadError} /></div>}
       {saveFailed && <div className="shrink-0 px-6 pt-4"><Alert color="danger" title="Unable to save" description={initial.error ? 'Saved writing could not be loaded. Existing data has been preserved. New writing will only remain on this page until storage is repaired.' : 'Your changes are on this page, but could not be saved. Keep this page open and copy your writing somewhere safe.'} /></div>}
       {!saveFailed && (cloud.status === 'conflict' || cloud.conflicts.length > 0) && <SyncConflictNotice conflicts={cloud.conflicts} onRetry={cloud.retry} onResolve={cloud.resolve} />}
@@ -207,9 +215,9 @@ function WritingPage() {
       <section className="min-h-0 min-w-0 w-full flex-1 overflow-hidden px-3 sm:px-6" aria-label="Writing">
         <div data-writing-surface className="relative flex h-full w-full min-w-0">
         <div className="relative h-full w-full min-w-0 flex-1">
-        <WelcomeOnboarding userId={userId} profile={session!.user.user_metadata} storage={storage} onFinish={() => editor.current?.focus({ preventScroll: true })}>
-        <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={paragraph => refinement.complete(paragraph)} refiningParagraphs={refining.pending} />
-        </WelcomeOnboarding>
+        {session ? <WelcomeOnboarding userId={session.user.id} profile={session.user.profile} storage={storage} onFinish={() => editor.current?.focus({ preventScroll: true })}>
+          {writingEditor}
+        </WelcomeOnboarding> : writingEditor}
         {caret && <span aria-hidden="true" className="pointer-events-none absolute w-0.5 bg-[var(--blue-400)] animate-writing-caret" style={{ left: caret.left, top: caret.top, height: caret.height }} />}
         </div>
         </div>
@@ -217,16 +225,16 @@ function WritingPage() {
       </div> : <div className="min-h-0 flex-1 overflow-hidden bg-surface-secondary" aria-label={`${view[0].toUpperCase() + view.slice(1)} notes view`}>
         <CalendarView mode={view} anchor={selectedDay} today={today} history={history} onOpen={day => { setView('current'); navigate(day === today ? '/today' : `/day/${day}`) }} />
       </div>}
-      {!reviewOpen && <div hidden className="shrink-0 justify-end px-6 py-2">
+      {session && !reviewOpen && <div hidden className="shrink-0 justify-end px-6 py-2">
         <Button data-review-trigger color="primary" size="2xl" pill={false} aria-expanded={false} aria-controls="review-panel" onClick={() => setReviewOpen(true)}>Ask AI</Button>
       </div>}
-      {view === 'current' && (import.meta.env.VITE_SPEECH_ENABLED === 'true') && <SpeechControl key={selectedDay} ref={speech} editor={editor} onStart={() => refinement.cancel()} onComplete={paragraphs => paragraphs.forEach(paragraph => refinement.complete(paragraph))} />}
-      {feedbackOpen && <FeedbackCard userId={userId} onClose={() => setFeedbackOpen(false)} />}
+      {session?.hostedAi && view === 'current' && (import.meta.env.VITE_SPEECH_ENABLED === 'true') && <SpeechControl key={selectedDay} ref={speech} editor={editor} userId={session.user.id} onStart={() => refinement.cancel()} onComplete={paragraphs => paragraphs.forEach(paragraph => refinement.complete(paragraph))} />}
+      {userId && feedbackOpen && <FeedbackCard userId={userId} onClose={() => setFeedbackOpen(false)} />}
       <footer className="flex min-h-9 shrink-0 flex-wrap content-center items-center justify-between gap-2 px-6 py-1 text-sm text-secondary">
-        <span role="status">{saveFailed ? 'Unable to save' : cloud.status === 'loading' ? 'Connecting…' : cloud.status === 'saving' ? 'Saving to cloud…' : cloud.status === 'saved' ? (entry ? 'Saved to cloud' : 'Ready when you are') : cloud.status === 'conflict' ? 'Local draft · conflict' : cloud.status === 'offline' ? 'Saved locally · offline' : 'Saved locally · cloud unavailable'}</span>
+        <span role="status">{saveFailed ? 'Unable to save' : !session ? (entry ? 'Saved on this device' : 'Saves on this device') : cloud.status === 'loading' ? 'Connecting…' : cloud.status === 'saving' ? 'Saving to cloud…' : cloud.status === 'saved' ? (entry ? 'Saved to cloud' : 'Ready when you are') : cloud.status === 'conflict' ? 'Local draft · conflict' : cloud.status === 'offline' ? 'Saved locally · offline' : 'Saved locally · cloud unavailable'}</span>
         <div className="flex items-center gap-2">
-          {import.meta.env.DEV && <DevApiActivity />}
-          <Button color="secondary" variant="ghost" size="sm" pill={false} aria-haspopup="dialog" aria-expanded={feedbackOpen} aria-controls="feedback-dialog" onClick={() => setFeedbackOpen(true)}>Feedback</Button>
+          {session && import.meta.env.DEV && <DevApiActivity />}
+          {session && <Button color="secondary" variant="ghost" size="sm" pill={false} aria-haspopup="dialog" aria-expanded={feedbackOpen} aria-controls="feedback-dialog" onClick={() => setFeedbackOpen(true)}>Feedback</Button>}
           <Tooltip content={`Use ${theme === 'light' ? 'dark' : 'light'} mode`} compact side="top">
             <Button color="secondary" variant="ghost" size="sm" uniform pill={false} aria-label={`Use ${theme === 'light' ? 'dark' : 'light'} mode`} onClick={() => setTheme(current => current === 'light' ? 'dark' : 'light')}>
               {theme === 'light' ? <Moon /> : <Sun />}
@@ -243,11 +251,7 @@ function WritingPage() {
 }
 
 export default function App() {
-  const location = useLocation()
   const { session } = useAuth()
-  const invitation = new URLSearchParams(location.hash.slice(1))
-  // Dashboard invitation emails can return to the Site URL rather than the callback.
-  if (location.pathname !== '/auth/callback' && (invitation.has('access_token') || new URLSearchParams(location.search).has('token_hash'))) return <Navigate to={{ pathname: '/auth/callback', search: location.search, hash: location.hash }} replace />
-  const writing = <RequireApproved><WritingPage key={session?.user.id} /></RequireApproved>
-  return <Routes><Route path="/" element={<HomePage />} /><Route path="/today" element={writing} /><Route path="/day/:date" element={writing} /><Route path="/auth/callback" element={<AuthCallback />} /><Route path="/auth/set-password" element={<SetPassword />} /><Route path="*" element={<Navigate to="/today" replace />} /></Routes>
+  const writing = <WritingPage key={session?.user.id} />
+  return <Routes><Route path="/" element={<HomePage />} /><Route path="/today" element={writing} /><Route path="/day/:date" element={writing} /><Route path="*" element={<Navigate to="/today" replace />} /></Routes>
 }

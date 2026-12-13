@@ -18,7 +18,7 @@ A quiet, private space to write, organize, and improve your thoughts.
 - **Refine with AI** — press Enter to clean up a thought without changing its meaning
 - **Stay organized** — daily notes, search, tasks, timestamps, and inline timers
 - **Use your voice** — optional speech-to-text with AI refinement
-- **Keep it yours** — private accounts, isolated cloud storage, and local drafts
+- **Keep it yours** — drafts saved in your browser with no account required
 - **Take it with you** — export notes as Markdown, PDF, or Word
 
 <table>
@@ -30,7 +30,7 @@ A quiet, private space to write, organize, and improve your thoughts.
 
 ## Built with
 
-React · TypeScript · TipTap · Tailwind CSS · Cloudflare Workers + D1 · Supabase · OpenAI
+React · TypeScript · TipTap · Tailwind CSS · Cloudflare Workers + D1 · Better Auth · Resend
 
 ## Run locally
 
@@ -42,15 +42,7 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Add your Supabase public credentials and server-side OpenAI key to `.env.local`:
-
-```env
-VITE_SUPABASE_URL=
-VITE_SUPABASE_PUBLISHABLE_KEY=
-OPENAI_API_KEY=
-```
-
-Then open [localhost:5173](http://localhost:5173).
+Open [the local preview](http://127.0.0.1:4174) and choose **Get started** to open the editor. For local sign-in testing, run `VITE_AUTH_ENABLED=true npm run dev`. The preview uses temporary D1 storage and prints test codes in the terminal.
 
 ## Check the project
 
@@ -64,7 +56,14 @@ npm run check
 npm run deploy
 ```
 
-The app ships as a Cloudflare Worker with static assets and D1-backed storage. Production also requires the Supabase variables at build time and `OPENAI_API_KEY` as a Worker secret.
+Deploy the frontend and Worker together so the same origin serves the app and API. To enable email-code sign-in on the Worker:
+
+1. For an existing Notes D1 database, apply the pending `0004_better_auth.sql` migration. For a new database, apply all migrations in `worker/migrations` in order.
+2. Verify a sending domain in Resend and configure a sending address through the `NOTES_AUTH_FROM` deployment environment variable. Store `RESEND_API_KEY` and a random `BETTER_AUTH_SECRET` of at least 32 characters as Worker secrets.
+3. Set `NOTES_AUTH_ENABLED=true` and `VITE_AUTH_ENABLED=true` in the build/deployment environment. Set the Worker’s `NOTES_AUTH_ORIGIN` binding to the canonical HTTPS origin if you deploy to a different domain.
+4. Verify sign-in email delivery to a test address before inviting users.
+
+New accounts start with their own cloud notes. Legacy cloud records remain in D1 and are not linked by email. Signing in does not grant hosted AI access.
 
 ---
 

@@ -2,17 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@openai/apps-sdk-ui/components/Button'
 import { Input } from '@openai/apps-sdk-ui/components/Input'
 import { ArrowRight } from '@openai/apps-sdk-ui/components/Icon'
-import { getAccessToken, getSupabase } from './authClient'
+import { updateWelcome } from './authClient'
 import { WelcomeSync } from './welcomeState'
 
 type Props = { userId: string; profile: Record<string, unknown>; storage: Storage; onFinish: () => void; children?: ReactNode }
 export function WelcomeOnboarding({ userId, profile, storage, onFinish, children }: Props) {
   const [sync] = useState(() => new WelcomeSync(storage, async data => {
-    await getAccessToken(userId)
-    const client = getSupabase()
-    if (!client) throw new Error('Account access is unavailable')
-    const result = await client.auth.updateUser({ data })
-    if (result.error) throw result.error
+    await updateWelcome(userId, data)
   }))
   const [phase, setPhase] = useState<'name' | 'greeting' | 'closed'>(() => profile.notes_welcome_seen === true || sync.record?.seen ? 'closed' : 'name')
   const [name, setName] = useState('')

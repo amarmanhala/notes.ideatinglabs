@@ -1,4 +1,4 @@
-import { accountAccess, approvedOwner, AuthError } from './auth'
+import { accountAccess, createNotesAuth, normalizeEmail, ownerId, sendSignInCode, AuthError } from './auth'
 import type { InferEnv } from 'cf/config'
 import type config from '../cloudflare.config'
 import { parseHistory, type Entry } from '../src/writingSessions'
@@ -42,6 +42,53 @@ function validDay(day: string) {
 }
 
 type NoteRow = { day: string; entry: string; revision: number }
+
+async function authRoute(request: Request, env: Env, path: string) {
+  const sendCode = path === '/api/auth/email-otp/send-verification-otp'
+  const verifyCode = path === '/api/auth/sign-in/email-otp'
+  if (!sendCode && !verifyCode && path !== '/api/auth/sign-out') return json({ error: 'Not found' }, 404)
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  if (request.headers.get('origin') !== env.NOTES_AUTH_ORIGIN || new URL(request.url).origin !== env.NOTES_AUTH_ORIGIN) {
+    return json({ error: 'Origin not allowed' }, 403)
+  }
+  const auth = createNotesAuth(env)
+  if (path === '/api/auth/sign-out' && request.headers.has('X-Notes-Account')) await accountAccess(request, env)
+  let authRequest = request
+  if (sendCode || verifyCode) {
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+    const action = sendCode ? 'send' : 'verify'
+    if (!(await env.AUTH_LIMITER.limit({ key: `${action}:ip:${ip}` })).success) return json({ error: 'Too many attempts. Try again in a minute.' }, 429)
+    const body = await readBody(request) as { email?: unknown; otp?: unknown } | null
+    const email = normalizeEmail(body?.email)
+    if (!(await env.AUTH_LIMITER.limit({ key: `${action}:email:${await ownerId(email)}` })).success) return json({ error: 'Too many attempts. Try again in a minute.' }, 429)
+    if (sendCode) {
+      const otp = await auth.api.createVerificationOTP({ body: { email, type: 'sign-in' } })
+      await sendSignInCode(env, email, otp)
+      return json({ ok: true })
+    }
+    if (typeof body?.otp !== 'string' || !/^\d{6}$/.test(body.otp)) return json({ error: 'Enter the six-digit code.' }, 400)
+    const headers = new Headers(request.headers)
+    headers.delete('Content-Length')
+    authRequest = new Request(request.url, {
+      method: 'POST', headers, signal: request.signal,
+      body: JSON.stringify({ email, otp: body.otp }),
+    })
+  }
+  const response = await auth.handler(authRequest)
+  const headers = new Headers(response.headers)
+  headers.set('Cache-Control', 'no-store')
+  headers.set('Content-Type', 'application/json')
+  headers.set('X-Content-Type-Options', 'nosniff')
+  headers.delete('Content-Length')
+  // Keep the session token in the HttpOnly cookie and omit auth internals.
+  await response.body?.cancel().catch(() => {})
+  const result = response.ok ? { ok: true } : {
+    error: response.status === 429 ? 'Too many attempts. Try again in a minute.' : verifyCode
+      ? 'That code is incorrect or expired. Try again or request a new code.' : 'Unable to sign out.',
+  }
+  return new Response(JSON.stringify(result), { status: response.status, headers })
+}
+
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   if (url.pathname === '/' || url.pathname === '/api/health') {
@@ -49,12 +96,29 @@ async function route(request: Request, env: Env): Promise<Response> {
     await env.DB.prepare('SELECT 1').first()
     return json({ ok: true, service: 'notes', storage: 'D1' })
   }
-  if (url.pathname === '/api/auth/access') {
+  if (url.pathname.startsWith('/api/auth/')) return authRoute(request, env, url.pathname)
+  if (url.pathname === '/api/account') {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405)
-    return json(await accountAccess(request.headers.get('authorization'), env, fetch, request.signal))
+    const { account } = await accountAccess(request, env)
+    const hostedAi = !!await env.DB.prepare('SELECT 1 FROM notes_hosted_ai_access WHERE userId = ?').bind(account.id).first()
+    return json({ account, hostedAi })
+  }
+  if (url.pathname === '/api/account/welcome') {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+    const { account } = await accountAccess(request, env)
+    const body = await readBody(request) as { full_name?: unknown } | null
+    if (body?.full_name !== undefined && (typeof body.full_name !== 'string' || body.full_name.length > 60)) return json({ error: 'Enter a shorter name.' }, 400)
+    await env.DB.prepare('UPDATE notes_auth_user SET notesWelcomeSeen = 1, name = COALESCE(?1, name), updatedAt = ?2 WHERE id = ?3')
+      .bind(typeof body?.full_name === 'string' ? body.full_name.trim() : null, new Date().toISOString(), account.id).run()
+    return json({ ok: true })
   }
   if (url.pathname !== '/api/feedback' && url.pathname !== '/api/speech/session' && url.pathname !== '/api/refine' && url.pathname !== '/api/notes' && !/^\/api\/notes\/[^/]+$/.test(url.pathname)) return json({ error: 'Not found' }, 404)
-  const owner = await approvedOwner(request.headers.get('authorization'), env, fetch, request.signal)
+  const { account } = await accountAccess(request, env)
+  const owner = await ownerId(account.id)
+  if (url.pathname === '/api/speech/session' || url.pathname === '/api/refine') {
+    const allowed = await env.DB.prepare('SELECT 1 FROM notes_hosted_ai_access WHERE userId = ?').bind(account.id).first()
+    if (!allowed) return json({ error: 'Hosted AI is unavailable for this account.' }, 403)
+  }
   if (url.pathname === '/api/feedback') {
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
     const body = await readBody(request)
@@ -144,7 +208,7 @@ export default {
     if (corsOrigin) {
       response.headers.set('Access-Control-Allow-Origin', corsOrigin)
       response.headers.set('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS')
-      response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+      response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Notes-Account')
       response.headers.set('Access-Control-Max-Age', '86400')
     }
     return response

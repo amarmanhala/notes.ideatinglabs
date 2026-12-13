@@ -10,7 +10,7 @@ globalThis.MessageChannel=class extends NativeMessageChannel{constructor(){super
 const built=await build({stdin:{contents:`export {createElement,act} from 'react';export {createRoot} from 'react-dom/client';export {WelcomeOnboarding} from './src/WelcomeOnboarding';export {WELCOME_KEY} from './src/welcomeState';export {fixture} from 'fixture-auth';`,resolveDir:process.cwd()},bundle:true,platform:'browser',format:'esm',jsx:'automatic',write:false,define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'fixture',setup(b){
  b.onLoad({filter:/\.css$/},()=>({contents:'export default {}',loader:'js'}))
  b.onResolve({filter:/^(\.\/authClient|fixture-auth)$/},()=>({path:'auth',namespace:'fixture'}))
- b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:`export const fixture={calls:[],userId:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',offline:false};export async function getAccessToken(id){if(id!==fixture.userId||fixture.offline)throw Error('Unavailable');return 'test-token'};export function getSupabase(){return {auth:{async updateUser({data}){fixture.calls.push(data);return {data:{user:{id:fixture.userId}},error:null}}}}}`}))
+ b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:`export const fixture={calls:[],userId:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',offline:false};export async function updateWelcome(id,data){if(id!==fixture.userId||fixture.offline)throw Error('Unavailable');fixture.calls.push(data)}`}))
 }}]})
 const {createElement,act,createRoot,WelcomeOnboarding,WELCOME_KEY,fixture}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`)
 let root,host

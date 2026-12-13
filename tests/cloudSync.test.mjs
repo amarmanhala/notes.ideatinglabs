@@ -108,13 +108,13 @@ test('revision conflicts retain the local draft and stop unsafe retries',async()
   assert.equal(statuses.at(-1),'conflict')
   engine.stop()
 })
-test('cloud adapter sends private credentials in headers and validates loaded entries',async()=>{
+test('cloud adapter sends the expected account ID with the session cookie and validates loaded entries',async()=>{
   let captured
   const api=createCloudApi('https://notes.test','a'.repeat(64),new AbortController().signal,async(url,init)=>{captured={url,init};return Response.json({history:{[day]:local},revisions:{[day]:1}})})
   assert.deepEqual((await api.load()).history[day],local)
   assert.equal(captured.url,'https://notes.test/api/notes')
-  assert.equal(captured.init.headers.Authorization,`Bearer ${'a'.repeat(64)}`)
-  assert.equal(captured.url.includes('Bearer'),false)
+  assert.equal(captured.init.headers['X-Notes-Account'],'a'.repeat(64))
+  assert.equal(captured.init.credentials,'same-origin')
 })
 
 test('identical writing with different capture metadata merges sessions without a conflict',()=>{
@@ -190,14 +190,12 @@ test('a new cloud write during resolution is protected by revision checks',async
  assert.deepEqual(f.backups,[conflict]);assert.equal(f.statuses.at(-1),'conflict');f.engine.stop()
 })
 
-test('sign-out while retrieving a credential prevents a late account request',async()=>{
+test('an aborted account lifecycle prevents a late cloud request',async()=>{
  const lifecycle=new AbortController()
- let finishToken
  let calls=0
- const api=createCloudApi('https://notes.test',()=>new Promise(resolve=>{finishToken=resolve}),lifecycle.signal,async()=>{calls++;return Response.json({history:{},revisions:{}})})
- const loading=api.load()
- lifecycle.abort();finishToken('old-account-token')
- await assert.rejects(loading,error=>error.name==='AbortError')
+ const api=createCloudApi('https://notes.test','old-account',lifecycle.signal,async()=>{calls++;return Response.json({history:{},revisions:{}})})
+ lifecycle.abort()
+ await assert.rejects(api.load(),error=>error.name==='AbortError')
  assert.equal(calls,0)
 })
 test('a stopped account sync ignores a late cloud history response',async()=>{

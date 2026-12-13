@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "npm run build && node scripts/preview-local-auth.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@openai/apps-sdk-ui": "^0.2.2",
-    "@supabase/supabase-js": "2.118.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tiptap/core": "^3.32.0",
     "@tiptap/extension-bold": "^3.32.0",
@@ -26,6 +25,7 @@
     "@tiptap/extensions": "^3.32.0",
     "@tiptap/pm": "^3.32.0",
     "@tiptap/react": "^3.32.0",
+    "better-auth": "1.7.29",
     "docx": "^9.11.0",
     "pdfmake": "^0.2.23",
     "prosemirror-markdown": "^1.13.8",

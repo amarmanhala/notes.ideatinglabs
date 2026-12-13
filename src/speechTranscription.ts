@@ -1,4 +1,4 @@
-import { getAccessToken } from './authClient'
+import { accountRequest } from './authClient'
 import { recordApiActivity } from './apiActivityStore'
 
 export type SpeechPhase = 'connecting' | 'listening' | 'finishing' | 'idle'
@@ -60,8 +60,8 @@ export class SpeechTranscription {
   private id = crypto.randomUUID()
   private called = false
   private diagnosticState: 'success' | 'error' | 'cancelled' = 'success'
-  private getToken: () => Promise<string>
-  constructor(callbacks: Callbacks, getToken = getAccessToken) { this.callbacks = callbacks; this.getToken = getToken }
+  private userId: string
+  constructor(callbacks: Callbacks, userId: string) { this.callbacks = callbacks; this.userId = userId }
   private later(action: () => void, delay: number) {
     const timer = setTimeout(() => { this.timers.delete(timer); action() }, delay)
     this.timers.add(timer)
@@ -80,14 +80,9 @@ export class SpeechTranscription {
       this.stream = stream
       for (const track of stream.getAudioTracks()) track.onended = () => { if (!this.stopping && !this.done) this.fail('Microphone disconnected. Your words have been kept.') }
       this.startMeter(stream)
-      const apiBase = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? '' : 'https://notes.ideatinglabs.com')
       this.called = true
       this.diagnostic('pending')
-      const response = await fetch(`${apiBase.replace(/\/$/, '')}/api/speech/session`, {
-        method: 'POST', headers: { Authorization: `Bearer ${await this.getToken()}` }, signal: this.controller.signal,
-      })
-      const session = await response.json()
-      if (!response.ok) throw new Error(session.error || 'Could not connect. Click the mic to try again.')
+      const session = await accountRequest<{ value: string }>('/api/speech/session', {}, { userId: this.userId, signal: this.controller.signal })
       if (this.done) return
       if (typeof session.value !== 'string' || !session.value) throw new Error('Could not start speech transcription. Please try again.')
       const peer = new RTCPeerConnection()

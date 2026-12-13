@@ -1,28 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-const built=await build({stdin:{contents:"export * from './worker/auth';export * from './src/accountStorage';",resolveDir:process.cwd()},bundle:true,platform:'browser',format:'esm',write:false})
-const {accountAccess,approvedOwner,normalizeEmail,accountStorage}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`)
-const env={SUPABASE_URL:'https://auth.test',SUPABASE_PUBLISHABLE_KEY:'publishable'}
-const user={id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',email:'a@example.test',email_confirmed_at:'2026-10-01'}
-const auth='Bearer session.access.token'
-const fetcher=(status='approved',account=user)=>async url=>Response.json(url.includes('/auth/v1/user')?account:[{status}])
-test('account authorization validates Auth and the live approval table, ignoring editable metadata',async()=>{
- assert.equal((await accountAccess(auth,env,fetcher())).approved,true)
- assert.equal((await accountAccess(auth,env,fetcher('pending'))).approved,false)
- for(const status of ['pending','rejected'])await assert.rejects(approvedOwner(auth,env,fetcher(status,{...user,user_metadata:{approved:true}})),e=>e.status===403)
- await assert.rejects(approvedOwner(auth,env,async()=>new Response('',{status:401})),e=>e.status===401)
- await assert.rejects(approvedOwner(auth,env,fetcher('approved',{...user,email_confirmed_at:null})),e=>e.status===403)
- await assert.rejects(approvedOwner(auth,env,async()=>{throw new Error('secret details')}),e=>e.status===503&&!e.message.includes('secret'))
-})
-test('old browser keys and missing sessions are rejected before any network call',async()=>{
- for(const header of [null,'Bearer short',`Bearer ${'a'.repeat(64)}`])await assert.rejects(approvedOwner(header,env,async()=>assert.fail('unexpected request')),e=>e.status===401)
-})
+const built=await build({stdin:{contents:"export { ownerId, normalizeEmail } from './worker/auth';export * from './src/accountStorage';",resolveDir:process.cwd()},bundle:true,platform:'browser',external:['node:*'],format:'esm',write:false})
+const {ownerId,normalizeEmail,accountStorage}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`)
+const user={id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'}
 test('ownership is stable per verified user and separate between accounts',async()=>{
- const a=await approvedOwner(auth,env,fetcher())
+ const a=await ownerId(user.id)
  assert.match(a,/^[a-f0-9]{64}$/)
- assert.equal(await approvedOwner('Bearer refreshed.access.token',env,fetcher()),a)
- assert.notEqual(await approvedOwner(auth,env,fetcher('approved',{...user,id:'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'})),a)
+ assert.equal(await ownerId(user.id),a)
+ assert.notEqual(await ownerId('bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'),a)
 })
 test('email validation normalizes manually managed addresses and rejects invalid input',()=>{
  assert.equal(normalizeEmail(' A@Example.test '),'a@example.test')

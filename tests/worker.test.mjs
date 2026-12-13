@@ -1,13 +1,15 @@
 import test, { before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { authBindings, captureEmails, migrate, post, signIn } from './helpers/auth.mjs'
 
 let mf
 let db
-const owner = 'a.a.a'
-const auth = {Authorization: `Bearer ${owner}`, 'Content-Type': 'application/json'}
+let auth
+let otherAuth
+let user
+const emails = new Map()
 const day = '2026-10-14'
 const original = {
   text: 'First thought\nSecond thought', createdAt:'2026-10-14T14:00:00.000Z', updatedAt:'2026-10-14T14:02:00.000Z',
@@ -17,20 +19,27 @@ const request = (path, init) => mf.dispatchFetch(`https://notes.test${path}`, in
 const save = (entry, revision = 0, headers = auth) => request(`/api/notes/${day}`, {method:'PUT',headers,body:JSON.stringify({entry,baseRevision:revision})})
 
 before(async () => {
-  const built = await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',platform:'browser',write:false})
-  const options = convertV4MiniflareOptions({modules:true,script:built.outputFiles[0].text,compatibilityDate:'2026-10-14',d1Databases:{DB:'notes-test'},ratelimits:{FEEDBACK_LIMITER:{namespace_id:'1004',simple:{limit:5,period:60}},SPEECH_LIMITER:{namespace_id:'1002',simple:{limit:5,period:60}}},bindings:{ALLOWED_ORIGINS:'http://127.0.0.1:5173',SUPABASE_URL:'https://auth.test',SUPABASE_PUBLISHABLE_KEY:'public-test'}})
+  const built = await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',platform:'browser',external:['node:*','cloudflare:*'],write:false})
+  const options = convertV4MiniflareOptions({
+    modules:true,script:built.outputFiles[0].text,compatibilityDate:'2026-10-14',compatibilityFlags:['nodejs_compat'],
+    d1Databases:{DB:'notes-test'},
+    ratelimits:{FEEDBACK_LIMITER:{namespace_id:'1004',simple:{limit:5,period:60}},SPEECH_LIMITER:{namespace_id:'1002',simple:{limit:5,period:60}},AUTH_LIMITER:{namespace_id:'1005',simple:{limit:5,period:60}}},
+    bindings:{...authBindings,ALLOWED_ORIGINS:'http://127.0.0.1:5173'},
+  })
+  const deliver = captureEmails(emails)
   options.workers[0].dev={...options.workers[0].dev,outboundService:{type:'fetcher',handler:async request=>{
-    const token=request.headers.get('Authorization')
-    if(!['Bearer a.a.a','Bearer b.b.b','Bearer unconfirmed.test.token','Bearer unlisted.test.token'].includes(token))return new Response(null,{status:401})
-    const other=token==='Bearer b.b.b'
-    if(new URL(request.url).pathname==='/auth/v1/user')return Response.json({id:other?'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb':'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',email:other?'b@test.example':'a@test.example',email_confirmed_at:token==='Bearer unconfirmed.test.token'?null:'2026-10-01'})
-    return Response.json(token==='Bearer unlisted.test.token'?[]:[{status:'approved'}])
+    const body = await request.clone().json()
+    if (body.to?.[0] === 'rejected@example.test') return Response.json({ message: 'Private provider error' }, { status: 403 })
+    return deliver(request)
   }}}
   mf = new Miniflare(options)
   db = await mf.getD1Database('DB')
-  const sql = await readFile(new URL('../worker/migrations/0001_notes.sql', import.meta.url),'utf8')
-  await db.prepare(sql).run()
-  await db.prepare(await readFile(new URL('../worker/migrations/0002_feedback.sql',import.meta.url),'utf8')).run()
+  await migrate(db, ['0001_notes','0002_feedback','0004_better_auth'])
+  const first = await signIn(request, emails, 'first@example.test')
+  user = first.user
+  auth = first.headers
+  otherAuth = (await signIn(request, emails, 'other@example.test')).headers
+  await db.prepare('INSERT INTO notes_hosted_ai_access (userId) VALUES (?)').bind(user.id).run()
 })
 beforeEach(async () => {await db.prepare('DELETE FROM notes').run();await db.prepare('DELETE FROM feedback').run()})
 after(async () => {await mf?.dispose()})
@@ -65,7 +74,6 @@ test('task ranges and checkbox completion round trip through cloud storage',asyn
 })
 test('different accounts cannot access or overwrite another account’s writing', async () => {
   await save(original)
-  const otherAuth = {...auth,Authorization:`Bearer ${'b.b.b'}`}
   assert.deepEqual(await (await request('/api/notes',{headers:otherAuth})).json(),{history:{},revisions:{}})
   assert.equal((await save({...original,text:'Different browser'},0,otherAuth)).status,200)
   assert.deepEqual((await (await request('/api/notes',{headers:auth})).json()).history[day],original)
@@ -150,24 +158,56 @@ test('the retired invite endpoint is unavailable for every method',async()=>{
 })
 
 test('forged sessions cannot read, write, refine or request speech credentials',async()=>{
- const forged={...auth,Authorization:'Bearer forged.jwt.signature'}
+ const forged={...auth,Cookie:auth.Cookie.split('=')[0]+'=forged'}
  for(const [path,method] of [['/api/notes','GET'],[`/api/notes/${day}`,'PUT'],['/api/refine','POST'],['/api/speech/session','POST']]){
   const response=await request(path,{method,headers:forged,...(method!=='GET'?{body:JSON.stringify({entry:original,baseRevision:0,text:'note'})}:{})})
   assert.equal(response.status,401)
  }
  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM notes').first()).count,0)
 })
-test('unconfirmed and unlisted accounts cannot read or write notes',async()=>{
- for(const token of ['unconfirmed.test.token','unlisted.test.token']){
-  const blocked={...auth,Authorization:`Bearer ${token}`}
-  assert.equal((await request('/api/notes',{headers:blocked})).status,403)
-  assert.equal((await save(original,0,blocked)).status,403)
- }
+test('a stale tab cannot read or write through a different signed-in account',async()=>{
+ const blocked={...otherAuth,'X-Notes-Account':user.id}
+ assert.equal((await request('/api/notes',{headers:blocked})).status,409)
+ assert.equal((await save(original,0,blocked)).status,409)
  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM notes').first()).count,0)
+})
+test('new users cannot use hosted AI without a separate entitlement',async()=>{
+ assert.equal((await request('/api/refine',post({text:'A test note.'},otherAuth))).status,403)
+ assert.equal((await request('/api/speech/session',post({},otherAuth))).status,403)
+})
+test('codes are single-use and signing out invalidates the session cookie',async()=>{
+ const email='logout@example.test'
+ const account=await signIn(request,emails,email)
+ const reuse=await request('/api/auth/sign-in/email-otp',post({email,otp:emails.get(email)}))
+ assert.equal(reuse.ok,false)
+ assert.equal((await request('/api/auth/sign-out',post({},account.headers))).status,200)
+ assert.equal((await request('/api/account',{headers:account.headers})).status,401)
+})
+test('expired codes cannot sign in and pending users cannot read notes',async()=>{
+ const email='expired@example.test'
+ assert.equal((await request('/api/auth/email-otp/send-verification-otp',post({email}))).status,200)
+ await db.prepare('UPDATE notes_auth_verification SET expiresAt = ? WHERE identifier LIKE ?').bind('2000-01-01T00:00:00.000Z',`%${email}%`).run()
+ assert.equal((await request('/api/auth/sign-in/email-otp',post({email,otp:emails.get(email)}))).ok,false)
+ assert.equal((await request('/api/notes',{headers:{'X-Notes-Account':user.id}})).status,401)
+})
+test('email delivery errors are shown without exposing provider details', async () => {
+  const response = await request('/api/auth/email-otp/send-verification-otp', post({ email: 'rejected@example.test' }, { 'CF-Connecting-IP': '192.0.2.40' }))
+  assert.equal(response.status, 502)
+  assert.deepEqual(await response.json(), { error: 'Unable to send a code. Please try again later.' })
+  assert.equal(response.headers.has('set-cookie'), false)
+})
+test('legacy notes remain in D1 but are not attached to a new account', async () => {
+  const legacyOwner = 'a'.repeat(64)
+  await db.prepare('INSERT INTO notes (owner_id, day, entry, revision, saved_at) VALUES (?, ?, ?, 1, ?)').bind(legacyOwner, day, JSON.stringify(original), original.updatedAt).run()
+  const visible = await request('/api/notes', { headers: auth })
+  assert.equal(visible.status, 200)
+  assert.deepEqual((await visible.json()).history, {})
+  const legacy = await db.prepare('SELECT entry FROM notes WHERE owner_id = ?').bind(legacyOwner).first()
+  assert.deepEqual(JSON.parse(legacy.entry), original)
 })
 test('client-supplied owner IDs cannot select or overwrite another account',async()=>{
  await save(original)
- const other={...auth,Authorization:'Bearer b.b.b'}
+ const other=otherAuth
  const rows=await db.prepare('SELECT owner_id FROM notes').all()
  const victimOwner=rows.results[0].owner_id
  const loaded=await request(`/api/notes?owner_id=${victimOwner}&user_id=aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`,{headers:other})
@@ -185,10 +225,10 @@ test('client-supplied owner IDs cannot select or overwrite another account',asyn
 })
 
 test('feedback validates input, requires approval, associates the verified account and retries without duplication',async()=>{
- const id=crypto.randomUUID(),other={...auth,Authorization:'Bearer b.b.b'}
+ const id=crypto.randomUUID(),other=otherAuth
  const submit=(body,headers=auth)=>request('/api/feedback',{method:'POST',headers,body:JSON.stringify(body)})
  assert.equal((await submit({id,message:'Feedback'},{'Content-Type':'application/json'})).status,401)
- assert.equal((await submit({id,message:'Feedback'},{...auth,Authorization:'Bearer unlisted.test.token'})).status,403)
+ assert.equal((await submit({id,message:'Feedback'},{...auth,Cookie:''})).status,401)
  assert.equal((await request('/api/feedback',{headers:auth})).status,405)
  for(const body of [{},{id,message:'   '},{id:'bad',message:'test'},{id,message:123}])assert.equal((await submit(body)).status,400)
  assert.equal((await submit({id,message:'x'.repeat(2001)})).status,413)

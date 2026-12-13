@@ -1,24 +1,48 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-
-let client: SupabaseClient | null = null
-export function getSupabase() {
-  const url = import.meta.env.VITE_SUPABASE_URL
-  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
-  if (!url || !key) return null
-  if (key.startsWith('sb_secret_')) throw new Error('Use the Supabase publishable key in the frontend.')
-  // Reject accidentally configured legacy service-role keys without logging them.
-  if (key.split('.').length === 3) {
-    try { if (JSON.parse(atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'service_role') throw new Error('Private Supabase keys must stay on the server.') }
-    catch (error) { if (error instanceof Error && error.message.startsWith('Private Supabase')) throw error }
-  }
-  client ??= createClient(url, key, { auth: { flowType: 'pkce', detectSessionInUrl: false, autoRefreshToken: true, persistSession: true } })
-  return client
+export type NotesSession = {
+  user: { id: string; email: string; profile: Record<string, unknown> }
+  hostedAi: boolean
 }
-export const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? '' : 'https://notes.ideatinglabs.com')).replace(/\/$/, '')
-export async function getAccessToken(expectedUserId?: string) {
-  const supabase = getSupabase()
-  if (!supabase) throw new Error('Account access is not configured yet.')
-  const { data, error } = await supabase.auth.getSession()
-  if (error || !data.session || (expectedUserId && data.session.user.id !== expectedUserId)) throw new Error('Please log in again.')
-  return data.session.access_token
+
+export async function accountRequest<T>(path: string, body?: unknown, options?: { userId?: string; signal?: AbortSignal }): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(options?.userId ? { 'X-Notes-Account': options.userId } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result) throw new AccountRequestError(response.status, typeof result?.error === 'string' ? result.error : 'Unable to reach Notes. Try again.')
+  return result as T
+}
+
+export class AccountRequestError extends Error {
+  status: number
+  constructor(status: number, message: string) { super(message); this.status = status }
+}
+
+export async function readSession(signal: AbortSignal): Promise<NotesSession | null> {
+  try {
+    const { account, hostedAi } = await accountRequest<{ account: NotesSession['user']; hostedAi?: boolean }>('/api/account', undefined, { signal })
+    if (!account || typeof account.id !== 'string' || typeof account.email !== 'string') throw new Error('Invalid account response')
+    return { user: account, hostedAi: hostedAi === true }
+  } catch (error) {
+    if (error instanceof AccountRequestError && error.status === 401) return null
+    throw error
+  }
+}
+
+export function requestCode(email: string, signal: AbortSignal) {
+  return accountRequest('/api/auth/email-otp/send-verification-otp', { email }, { signal })
+}
+
+export function verifyCode(email: string, otp: string, signal: AbortSignal) {
+  return accountRequest('/api/auth/sign-in/email-otp', { email, otp }, { signal })
+}
+
+export function updateWelcome(userId: string, data: { full_name?: string }) {
+  return accountRequest('/api/account/welcome', data, { userId })
 }

@@ -1,50 +1,89 @@
-export type AuthSettings = { SUPABASE_URL: string; SUPABASE_PUBLISHABLE_KEY: string }
-export type Account = { id: string; email: string }
+import { betterAuth } from 'better-auth'
+import { APIError } from 'better-auth/api'
+import { emailOTP } from 'better-auth/plugins/email-otp'
+
+export type AuthSettings = {
+  DB: D1Database
+  NOTES_AUTH_ENABLED: string
+  NOTES_AUTH_ORIGIN: string
+  BETTER_AUTH_SECRET?: string
+  RESEND_API_KEY?: string
+  NOTES_AUTH_FROM: string
+}
+
 export class AuthError extends Error {
-  status: number
-  constructor(status: number, message: string) { super(message); this.status = status }
+  constructor(public status: number, message: string) { super(message) }
 }
-function settings(env: AuthSettings) {
-  if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new AuthError(503, 'Account access is not configured yet.')
-  return env.SUPABASE_URL.replace(/\/$/, '')
-}
-function failure() { return new AuthError(503, 'Unable to check account access. Please try again.') }
+
 export function normalizeEmail(value: unknown) {
   if (typeof value !== 'string') throw new AuthError(400, 'Enter a valid email address.')
   const email = value.trim().toLowerCase()
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthError(400, 'Enter a valid email address.')
   return email
 }
-export async function accountAccess(authorization: string | null, env: AuthSettings, fetcher: typeof fetch = fetch, signal?: AbortSignal) {
-  const token = /^Bearer (\S+\.\S+\.\S+)$/.exec(authorization ?? '')?.[1]
-  if (!token) throw new AuthError(401, 'Please log in to use Notes.')
-  const base = settings(env)
-  const headers = { apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` }
-  const lifecycle = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])])
+
+export async function sendSignInCode(env: AuthSettings, email: string, otp: string, requestFetch = fetch) {
+  if (!env.RESEND_API_KEY || !env.NOTES_AUTH_FROM) throw new AuthError(503, 'Sign-in email is not configured.')
   try {
-    // Validate with Auth rather than trusting a decoded JWT or user-editable metadata.
-    const response = await fetcher(`${base}/auth/v1/user`, { headers, signal: lifecycle })
-    if (response.status === 401 || response.status === 403) throw new AuthError(401, 'Your session expired. Please log in again.')
-    if (!response.ok) throw failure()
-    const user = await response.json() as { id?: unknown; email?: unknown; email_confirmed_at?: unknown }
-    if (typeof user.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(user.id) || typeof user.email !== 'string' || !user.email_confirmed_at) throw new AuthError(403, 'Confirm your email before using Notes.')
-    const account: Account = { id: user.id, email: normalizeEmail(user.email) }
-    const query = new URLSearchParams({ select: 'status', email: `eq.${account.email}`, limit: '1' })
-    const approval = await fetcher(`${base}/rest/v1/beta_access?${query}`, { headers, signal: lifecycle })
-    if (!approval.ok) throw failure()
-    const rows = await approval.json() as { status: string }[]
-    if (!Array.isArray(rows)) throw failure()
-    return { account, approved: rows[0]?.status === 'approved' }
-  } catch (error) {
-    if (error instanceof AuthError) throw error
-    throw failure()
+    const response = await requestFetch('https://api.resend.com/emails', {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: env.NOTES_AUTH_FROM, to: [email], subject: 'Your Notes sign-in code',
+        text: `Your Notes sign-in code is ${otp}. It expires in 5 minutes. If you did not request a code, you can ignore this email.`,
+      }),
+    })
+    await response.body?.cancel().catch(() => {})
+    if (!response.ok) throw new Error()
+  } catch {
+    throw new AuthError(502, 'Unable to send a code. Please try again later.')
   }
 }
-export async function approvedOwner(authorization: string | null, env: AuthSettings, fetcher: typeof fetch = fetch, signal?: AbortSignal) {
-  const access = await accountAccess(authorization, env, fetcher, signal)
-  if (!access.approved) throw new AuthError(403, 'This email does not have access to Notes. Contact the administrator.')
-  // D1's existing owner_id is a 64-character hash. Namespace account identities
-  // separately from the previous anonymous browser keys; never claim old notes automatically.
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`supabase:${access.account.id}`))
+
+export function createNotesAuth(env: AuthSettings) {
+  if (env.NOTES_AUTH_ENABLED !== 'true' || !env.NOTES_AUTH_ORIGIN || (env.BETTER_AUTH_SECRET?.length ?? 0) < 32) {
+    throw new AuthError(503, 'Sign-in is not available yet.')
+  }
+  return betterAuth({
+    database: env.DB,
+    baseURL: env.NOTES_AUTH_ORIGIN,
+    basePath: '/api/auth',
+    secret: env.BETTER_AUTH_SECRET,
+    logger: { disabled: true },
+    telemetry: { enabled: false },
+    advanced: { cookiePrefix: 'notes-auth', database: { generateId: 'uuid' } },
+    user: {
+      modelName: 'notes_auth_user',
+      additionalFields: { notesWelcomeSeen: { type: 'boolean', defaultValue: false, required: false, input: false } },
+    },
+    session: { modelName: 'notes_auth_session' },
+    account: { modelName: 'notes_auth_account' },
+    verification: { modelName: 'notes_auth_verification' },
+    plugins: [emailOTP({
+      otpLength: 6,
+      expiresIn: 300,
+      allowedAttempts: 5,
+      storeOTP: 'hashed',
+      resendStrategy: 'rotate',
+      async sendVerificationOTP({ email, otp, type }) {
+        if (type !== 'sign-in') throw new APIError('BAD_REQUEST', { message: 'Unsupported code request.' })
+        await sendSignInCode(env, email, otp)
+      },
+    })],
+  })
+}
+
+export async function accountAccess(request: Request, env: AuthSettings) {
+  const auth = createNotesAuth(env)
+  const session = await auth.api.getSession({ headers: request.headers })
+  if (!session?.user.emailVerified) throw new AuthError(401, 'Sign in to use this feature.')
+  const { id, email, name, notesWelcomeSeen } = session.user
+  const expected = request.headers.get('X-Notes-Account')
+  if (expected && expected !== id) throw new AuthError(409, 'Your Notes account changed. Please reload.')
+  return { account: { id, email, profile: { full_name: name, notes_welcome_seen: notesWelcomeSeen === true } } }
+}
+
+export async function ownerId(id: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`notes-account:${id}`))
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }

@@ -1,23 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { createCloudApi, NotesSync, parseBases, SYNC_KEY, type SyncStatus, type NoteConflict } from './cloudSync'
-import { getAccessToken } from './authClient'
 import { backupConflict } from './conflictBackups'
 import { STORAGE_KEY, type History } from './writingSessions'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? '' : 'https://notes.ideatinglabs.com')
-export function useCloudNotes(initial: History, enabled: boolean, onHistory: (history: History) => void, storage: Storage, userId: string) {
+export function useCloudNotes(initial: History, enabled: boolean, onHistory: (history: History) => void, storage: Storage, userId?: string) {
   const engine = useRef<NotesSync | null>(null)
   const latest = useRef(initial)
   const [status, setStatus] = useState<SyncStatus>('loading')
   const [conflicts, setConflicts] = useState<NoteConflict[]>([])
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !userId) return
     const lifecycle = new AbortController()
     try {
       const sync = new NotesSync({
         history: latest.current,
         bases: parseBases(storage.getItem(SYNC_KEY)),
-        api: createCloudApi(API_BASE, () => getAccessToken(userId), lifecycle.signal),
+        api: createCloudApi('', userId, lifecycle.signal),
         persist: (history, bases) => {
           storage.setItem(STORAGE_KEY, JSON.stringify(history))
           storage.setItem(SYNC_KEY, JSON.stringify(bases))

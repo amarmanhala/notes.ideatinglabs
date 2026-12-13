@@ -1,31 +1,37 @@
 import test, { before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { readFile } from 'node:fs/promises'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { authBindings, captureEmails, migrate, origin, signIn } from './helpers/auth.mjs'
 
-const built = await build({ stdin: { contents: `export { refineNote, refineParagraphBatch } from './worker/refine'; export { default as worker } from './worker/index'; export { parseHistory, applyWritingChange } from './src/writingSessions'; export { parseLearningResources } from './src/learningResources';`, resolveDir: process.cwd() }, bundle: true, platform: 'browser', format: 'esm', write: false })
+const built = await build({ stdin: { contents: `export { refineNote, refineParagraphBatch } from './worker/refine'; export { default as worker } from './worker/index'; export { parseHistory, applyWritingChange } from './src/writingSessions'; export { parseLearningResources } from './src/learningResources';`, resolveDir: process.cwd() }, bundle: true, platform: 'browser', external: ['node:*'], format: 'esm', write: false })
 const { refineNote, refineParagraphBatch, worker, parseHistory, applyWritingChange, parseLearningResources } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`)
 const completed = (text, learningTopic = '') => Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ text, learningTopic }) }] }] })
-const headers = { Authorization: `Bearer ${'a.a.a'}`, 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5173' }
-const env = { SUPABASE_URL:'https://auth.test',SUPABASE_PUBLISHABLE_KEY:'public-test', ALLOWED_ORIGINS: 'http://127.0.0.1:5173', OPENAI_API_KEY: 'test-only', REFINE_LIMITER: { limit: async () => ({ success: true }) } }
+let headers
+const allow = { limit: async () => ({ success: true }) }
+const env = { ...authBindings, ALLOWED_ORIGINS: 'http://127.0.0.1:5173', OPENAI_API_KEY: 'test-only', REFINE_LIMITER: allow, AUTH_LIMITER: allow }
 let mf
 before(async () => {
   mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("test")}}', compatibilityDate: '2026-10-14', d1Databases: { DB: 'refine-quota-test' } }))
   env.DB = await mf.getD1Database('DB')
-  const sql = await readFile(new URL('../worker/migrations/0003_refinement_usage.sql', import.meta.url), 'utf8')
-  for (const statement of sql.split(';').map(s => s.trim()).filter(Boolean)) await env.DB.prepare(statement).run()
+  await migrate(env.DB, ['0003_refinement_usage', '0004_better_auth'])
+  const emails = new Map()
+  const previous = globalThis.fetch
+  globalThis.fetch = captureEmails(emails)
+  try {
+    const account = await signIn((path, init) => worker.fetch(new Request(origin + path, init), env), emails, 'refine@example.test')
+    headers = { ...account.headers, Origin: 'http://127.0.0.1:5173' }
+    await env.DB.prepare('INSERT INTO notes_hosted_ai_access (userId) VALUES (?)').bind(account.user.id).run()
+  } finally { globalThis.fetch = previous }
 })
 beforeEach(async () => { await env.DB.prepare('DELETE FROM refinement_usage').run() })
 after(async () => { await mf?.dispose() })
 const request = (body, customHeaders = headers, method = 'POST') => new Request('https://notes.test/api/refine', { method, headers: customHeaders, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) })
-const authFetch = (url) => url.includes('/auth/v1/user') ? Response.json({id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',email:'a@test.example',email_confirmed_at:'2026-10-01'}) : url.includes('/rest/v1/') ? Response.json([{status:'approved'}]) : null
 const completedBatch = paragraphs => Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({paragraphs:paragraphs.map(p=>({isTodo:false,...p}))})}]}]})
 
 test('batch endpoint edits only the identified paragraphs in one model request',async t=>{
  let calls=0
  t.mock.method(globalThis,'fetch',async (_url,init)=>{
-   const auth=authFetch(_url); if(auth)return auth
    calls++
    const body=JSON.parse(init.body)
    assert.equal(body.store,false)
@@ -237,7 +243,7 @@ test('upstream failures and timeouts return helpful messages without exposing cr
 })
 
 test('authenticated POST returns a refinement with CORS and no caching', async t => {
-  t.mock.method(globalThis, 'fetch', async url => authFetch(url) ?? completed('A clear note.'))
+  t.mock.method(globalThis, 'fetch', async () => completed('A clear note.'))
   const response = await worker.fetch(request({ text: 'a rough note' }), env)
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('Cache-Control'), 'no-store')
@@ -247,7 +253,7 @@ test('authenticated POST returns a refinement with CORS and no caching', async t
 })
 
 test('Refine rejects unauthenticated, disallowed-origin, wrong-method and rate-limited requests', async t => {
-  t.mock.method(globalThis,'fetch',async url=>authFetch(url) ?? assert.fail('Unexpected OpenAI call'))
+  t.mock.method(globalThis,'fetch',async ()=>assert.fail('Unexpected OpenAI call'))
   assert.equal((await worker.fetch(request({ text: 'note' }, { 'Content-Type': 'application/json' }), env)).status, 401)
   assert.equal((await worker.fetch(request({ text: 'note' }, { ...headers, Origin: 'https://other.example' }), env)).status, 403)
   assert.equal((await worker.fetch(request(undefined, headers, 'GET'), env)).status, 405)
@@ -258,7 +264,6 @@ test('Refine rejects unauthenticated, disallowed-origin, wrong-method and rate-l
 test('daily allowance counts each successful paragraph across requests and blocks OpenAI after twenty', async t => {
   let calls = 0
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    const auth = authFetch(url); if (auth) return auth
     calls++
     const input = JSON.parse(JSON.parse(init.body).input[0].content)
     return completedBatch(input.paragraphs.map(p => ({ id: p.id, text: p.text })))
@@ -285,8 +290,7 @@ test('daily allowance counts each successful paragraph across requests and block
 test('invalid, failed, timed-out and cancelled responses consume no daily allowance', async t => {
   const controller = new AbortController()
   let mode = 'invalid'
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    const auth = authFetch(url); if (auth) return auth
+  t.mock.method(globalThis, 'fetch', async () => {
     if (mode === 'invalid') return completedBatch([])
     if (mode === 'failure') return new Response(null, { status: 500 })
     if (mode === 'timeout') throw new DOMException('Timed out', 'TimeoutError')
