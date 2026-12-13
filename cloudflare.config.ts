@@ -1,5 +1,7 @@
 import { bindings, defineConfig } from 'cf/config'
 
+const authEnabled = process.env.NOTES_AUTH_ENABLED === 'true'
+
 export default defineConfig({
   accountId: '63ff85300a67b5fe6be015ba4e55d394',
   worker: {
@@ -13,11 +15,13 @@ export default defineConfig({
     compatibilityFlags: ['nodejs_compat'],
     env: {
       DB: bindings.d1({ id: '06d0b496-2252-4a5a-b486-0924eff2f04a', name: 'notes-db' }),
-      NOTES_AUTH_ENABLED: bindings.text(process.env.NOTES_AUTH_ENABLED ?? 'true'),
+      NOTES_AUTH_ENABLED: bindings.text(String(authEnabled)),
       NOTES_AUTH_ORIGIN: bindings.text('https://notes.ideatinglabs.com'),
       NOTES_AUTH_FROM: bindings.text(process.env.NOTES_AUTH_FROM ?? ''),
-      BETTER_AUTH_SECRET: bindings.secret(),
-      RESEND_API_KEY: bindings.secret(),
+      ...(authEnabled && {
+        BETTER_AUTH_SECRET: bindings.secret(),
+        RESEND_API_KEY: bindings.secret(),
+      }),
       AUTH_LIMITER: bindings.rateLimit({ namespace: '1005', simple: { limit: 5, period: 60 } }),
       OPENAI_API_KEY: bindings.secret(),
       SPEECH_LIMITER: bindings.rateLimit({ namespace: '1002', simple: { limit: 5, period: 60 } }),

@@ -56,7 +56,7 @@ npm run check
 npm run deploy
 ```
 
-Deploy the frontend and Worker together so the same origin serves the app and API. To enable email-code sign-in on the Worker:
+Deploy the frontend and Worker together so the same origin serves the app and API. The default guest demo does not require Better Auth or Resend secrets. To enable email-code sign-in on the Worker:
 
 1. For an existing Notes D1 database, apply the pending `0004_better_auth.sql` migration. For a new database, apply all migrations in `worker/migrations` in order.
 2. Verify a sending domain in Resend and configure a sending address through the `NOTES_AUTH_FROM` deployment environment variable. Store `RESEND_API_KEY` and a random `BETTER_AUTH_SECRET` of at least 32 characters as Worker secrets.
