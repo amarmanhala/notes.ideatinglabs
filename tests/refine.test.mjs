@@ -29,6 +29,23 @@ after(async () => { await mf?.dispose() })
 const request = (body, customHeaders = headers, method = 'POST') => new Request('https://notes.test/api/refine', { method, headers: customHeaders, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) })
 const completedBatch = paragraphs => Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({paragraphs:paragraphs.map(p=>({isTodo:false,...p}))})}]}]})
 
+test('live guest refinement charges the shared cap even when OpenAI fails', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-14T16:00:00Z'))
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 500 }))
+  for (let index = 0; index < 19; index++) {
+    await env.DB.prepare('INSERT INTO refinement_usage VALUES (?, ?, ?, 1, 0, 1)')
+      .bind(`demo-${index}`, 'public-interview-demo', '2026-12-14').run()
+  }
+  const origin = 'https://notes.ideatinglabs.com'
+  const send = () => worker.fetch(new Request(`${origin}/api/demo/refine`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paragraphs: [{ id: 'sample', text: 'A rough note.' }] }),
+  }), { ...env, NOTES_AUTH_ENABLED: 'false' })
+  assert.equal((await send()).status, 502)
+  assert.equal((await send()).status, 429)
+  assert.equal(upstream.mock.callCount(), 1)
+})
+
 test('batch endpoint edits only the identified paragraphs in one model request',async t=>{
  let calls=0
  t.mock.method(globalThis,'fetch',async (_url,init)=>{

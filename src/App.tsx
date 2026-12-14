@@ -5,6 +5,7 @@ import { RichWritingEditor } from './RichWritingEditor'
 import { HomePage } from './HomePage'
 import { EnterRefinement } from './enterRefinement'
 import { requestRefinement } from './requestRefinement'
+import { LIVE_DEMO_END } from './liveDemo'
 import { DevApiActivity } from './DevApiActivity'
 import { SyncConflictNotice } from './SyncConflictNotice'
 import { noteParagraphs, paragraphResources, refinementMetadata, type RefinedParagraph, type RefinementEdit } from './refinementState'
@@ -65,6 +66,7 @@ function WritingPage() {
   const { session } = useAuth()
   const navigate = useNavigate()
   const userId = session?.user.id
+  const liveDemoRefinement = !AUTH_ENABLED && window.location.hostname === 'notes.ideatinglabs.com' && Date.now() < LIVE_DEMO_END
   const storage = useMemo(() => userId ? accountStorage(localStorage, userId) : localStorage, [userId])
   const { date } = useParams()
   const today = dayKey()
@@ -76,8 +78,8 @@ function WritingPage() {
   const historyRef = useRef(history)
   const refinement = useMemo(() => new EnterRefinement(requestRefinement, selectedDay), [selectedDay])
   useLayoutEffect(() => {
-    refinement.setRequest((paragraph, signal) => requestRefinement(paragraph, signal, userId))
-  }, [refinement, userId])
+    refinement.setRequest((paragraph, signal) => requestRefinement(paragraph, signal, userId, liveDemoRefinement))
+  }, [refinement, userId, liveDemoRefinement])
   const refining = useSyncExternalStore(refinement.subscribe, refinement.getSnapshot)
   const [saveFailed, setSaveFailed] = useState(initial.error)
   const [downloadError, setDownloadError] = useState<string | null>(null)
@@ -167,7 +169,7 @@ function WritingPage() {
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00`)) || dayKey(new Date(`${date}T12:00:00`)) !== date)) return <Navigate to="/today" replace />
 
   const localDemoRefinement = import.meta.env.VITE_LOCAL_DEMO_REFINEMENT === 'true' && window.location.hostname === '127.0.0.1'
-  const writingEditor = <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={session?.hostedAi || localDemoRefinement ? paragraph => refinement.complete(paragraph) : undefined} refiningParagraphs={refining.pending} />
+  const writingEditor = <RichWritingEditor key={selectedDay} ref={editor} text={text} formats={entry?.formats ?? NO_FORMATS} hideCaret={!!caret} searchQuery={searchQuery} matches={matches} activeMatch={activeMatch} tasks={entry?.tasks} answerParagraphs={entry?.refinedParagraphs} resourceParagraphs={resourceParagraphs} onChange={(value, formats, editStart, edits, tasks) => write(value, formats, editStart, undefined, edits, tasks)} onDictationInvalidated={() => speech.current?.cancel(false)} onParagraphComplete={session?.hostedAi || localDemoRefinement || liveDemoRefinement ? paragraph => refinement.complete(paragraph) : undefined} refiningParagraphs={refining.pending} />
 
   return (
     <main className="flex h-dvh w-screen overflow-hidden bg-surface text-primary">
@@ -233,6 +235,7 @@ function WritingPage() {
       {userId && feedbackOpen && <FeedbackCard userId={userId} onClose={() => setFeedbackOpen(false)} />}
       <footer className="flex min-h-9 shrink-0 flex-wrap content-center items-center justify-between gap-2 px-6 py-1 text-sm text-secondary">
         <span role="status">{saveFailed ? 'Unable to save' : !session ? (entry ? 'Saved on this device' : 'Saves on this device') : cloud.status === 'loading' ? 'Connecting…' : cloud.status === 'saving' ? 'Saving to cloud…' : cloud.status === 'saved' ? (entry ? 'Saved to cloud' : 'Ready when you are') : cloud.status === 'conflict' ? 'Local draft · conflict' : cloud.status === 'offline' ? 'Saved locally · offline' : 'Saved locally · cloud unavailable'}</span>
+        {liveDemoRefinement && <span className="text-xs">Press Enter to send this paragraph to OpenAI for refinement.</span>}
         <div className="flex items-center gap-2">
           {session && import.meta.env.DEV && <DevApiActivity />}
           {session && <Button color="secondary" variant="ghost" size="sm" pill={false} aria-haspopup="dialog" aria-expanded={feedbackOpen} aria-controls="feedback-dialog" onClick={() => setFeedbackOpen(true)}>Feedback</Button>}

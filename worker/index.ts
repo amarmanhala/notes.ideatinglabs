@@ -6,6 +6,7 @@ import { createSpeechSession } from './speech'
 import { refineNote, refineParagraphBatch, refinementParagraphCount, RefineError } from './refine'
 import { DailyRefinementLimitError, withRefinementQuota } from './refinementQuota'
 import { D1RefinementQuota } from './refinementQuotaD1'
+import { LIVE_DEMO_END, LIVE_DEMO_REFINE_PATH } from '../src/liveDemo'
 
 type Env = InferEnv<typeof config.worker>
 const MAX_BODY_BYTES = 512 * 1024
@@ -16,9 +17,9 @@ class HttpError extends Error {
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
 }
-async function readBody(request: Request): Promise<unknown> {
+async function readBody(request: Request, limit = MAX_BODY_BYTES): Promise<unknown> {
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new HttpError(415, 'Expected application/json')
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) throw new HttpError(413, 'Note is too large')
+  if (Number(request.headers.get('content-length')) > limit) throw new HttpError(413, 'Note is too large')
   const reader = request.body?.getReader()
   if (!reader) throw new HttpError(400, 'Missing request body')
   const chunks: Uint8Array[] = []
@@ -27,7 +28,7 @@ async function readBody(request: Request): Promise<unknown> {
     const { done, value } = await reader.read()
     if (done) break
     length += value.byteLength
-    if (length > MAX_BODY_BYTES) { await reader.cancel(); throw new HttpError(413, 'Note is too large') }
+    if (length > limit) { await reader.cancel(); throw new HttpError(413, 'Note is too large') }
     chunks.push(value)
   }
   const data = new Uint8Array(length)
@@ -91,6 +92,29 @@ async function authRoute(request: Request, env: Env, path: string) {
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
+  if (url.pathname === LIVE_DEMO_REFINE_PATH) {
+    if (env.NOTES_AUTH_ENABLED === 'true' || url.origin !== 'https://notes.ideatinglabs.com' || Date.now() >= LIVE_DEMO_END) return json({ error: 'The live refinement demo has ended.' }, 404)
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+    if (request.headers.get('origin') !== url.origin) return json({ error: 'Origin not allowed' }, 403)
+    if (!env.OPENAI_API_KEY) return json({ error: 'Demo refinement is unavailable.' }, 503)
+    const body = await readBody(request, 8192) as { paragraphs?: { text?: unknown }[] } | null
+    const paragraphs = body?.paragraphs
+    if (!Array.isArray(paragraphs) || paragraphs.length !== 1 || typeof paragraphs[0]?.text !== 'string' || paragraphs[0].text.length > 1000) {
+      return json({ error: 'Refine one paragraph of up to 1,000 characters.' }, 400)
+    }
+    refinementParagraphCount({ paragraphs })
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+    if (!(await env.REFINE_LIMITER.limit({ key: `interview-demo:${ip}` })).success) return json({ error: 'Wait a minute before refining again.' }, 429)
+    // Reserve and permanently count each attempted model call, including failures.
+    const reserved = await env.DB.prepare(`
+      INSERT INTO refinement_usage (id, owner_id, day, paragraphs, expires_at, completed)
+      SELECT ?1, ?2, ?3, 1, 0, 1
+      WHERE (SELECT COUNT(*) FROM refinement_usage WHERE owner_id = ?2 AND day = ?3) < 20
+      RETURNING id
+    `).bind(crypto.randomUUID(), 'public-interview-demo', '2026-12-14').first()
+    if (!reserved) return json({ error: 'The live demo has reached its refinement limit.' }, 429)
+    return json(await refineParagraphBatch(paragraphs, env.OPENAI_API_KEY, fetch, request.signal))
+  }
   if (url.pathname === '/' || url.pathname === '/api/health') {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405)
     await env.DB.prepare('SELECT 1').first()
