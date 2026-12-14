@@ -66,7 +66,14 @@ function WritingPage() {
   const { session } = useAuth()
   const navigate = useNavigate()
   const userId = session?.user.id
-  const liveDemoRefinement = !AUTH_ENABLED && window.location.hostname === 'notes.ideatinglabs.com' && Date.now() < LIVE_DEMO_END
+  const [liveDemoRefinement, setLiveDemoRefinement] = useState(() =>
+    !AUTH_ENABLED && window.location.hostname === 'notes.ideatinglabs.com' && Date.now() < LIVE_DEMO_END
+  )
+  useEffect(() => {
+    if (!liveDemoRefinement) return
+    const timeout = window.setTimeout(() => setLiveDemoRefinement(false), Math.max(0, LIVE_DEMO_END - Date.now()))
+    return () => window.clearTimeout(timeout)
+  }, [liveDemoRefinement])
   const storage = useMemo(() => userId ? accountStorage(localStorage, userId) : localStorage, [userId])
   const { date } = useParams()
   const today = dayKey()
