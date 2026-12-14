@@ -36,11 +36,13 @@ test('live guest refinement charges the shared cap even when OpenAI fails', asyn
     await env.DB.prepare('INSERT INTO refinement_usage VALUES (?, ?, ?, 1, 0, 1)')
       .bind(`demo-${index}`, 'public-interview-demo', '2026-12-14').run()
   }
-  const origin = 'https://notes.ideatinglabs.com'
-  const send = () => worker.fetch(new Request(`${origin}/api/demo/refine`, {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+  const origin = 'https://onefile.amarpreet.ca'
+  const send = (target = origin) => worker.fetch(new Request(`${target}/api/demo/refine`, {
+    method: 'POST', headers: { Origin: target, 'Content-Type': 'application/json' },
     body: JSON.stringify({ paragraphs: [{ id: 'sample', text: 'A rough note.' }] }),
   }), { ...env, NOTES_AUTH_ENABLED: 'false' })
+  assert.equal((await send('https://notes.ideatinglabs.com')).status, 404)
+  assert.equal(upstream.mock.callCount(), 0)
   assert.equal((await send()).status, 502)
   assert.equal((await send()).status, 429)
   assert.equal(upstream.mock.callCount(), 1)

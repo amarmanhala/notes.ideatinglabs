@@ -6,7 +6,7 @@ import { createSpeechSession } from './speech'
 import { refineNote, refineParagraphBatch, refinementParagraphCount, RefineError } from './refine'
 import { DailyRefinementLimitError, withRefinementQuota } from './refinementQuota'
 import { D1RefinementQuota } from './refinementQuotaD1'
-import { LIVE_DEMO_END, LIVE_DEMO_REFINE_PATH } from '../src/liveDemo'
+import { LIVE_DEMO_END, LIVE_DEMO_REFINE_PATH, NOTES_ORIGIN } from '../src/liveDemo'
 
 type Env = InferEnv<typeof config.worker>
 const MAX_BODY_BYTES = 512 * 1024
@@ -93,7 +93,7 @@ async function authRoute(request: Request, env: Env, path: string) {
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   if (url.pathname === LIVE_DEMO_REFINE_PATH) {
-    if (env.NOTES_AUTH_ENABLED === 'true' || url.origin !== 'https://notes.ideatinglabs.com' || Date.now() >= LIVE_DEMO_END) return json({ error: 'The live refinement demo has ended.' }, 404)
+    if (env.NOTES_AUTH_ENABLED === 'true' || url.origin !== NOTES_ORIGIN || Date.now() >= LIVE_DEMO_END) return json({ error: 'The live refinement demo is unavailable.' }, 404)
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
     if (request.headers.get('origin') !== url.origin) return json({ error: 'Origin not allowed' }, 403)
     if (!env.OPENAI_API_KEY) return json({ error: 'Demo refinement is unavailable.' }, 503)

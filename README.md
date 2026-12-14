@@ -6,7 +6,7 @@
 
 A quiet, private space to write, organize, and improve your thoughts.
 
-[Live app](https://notes.ideatinglabs.com) · [Run locally](#run-locally)
+[Live app](https://onefile.amarpreet.ca) · [Run locally](#run-locally)
 
 </div>
 

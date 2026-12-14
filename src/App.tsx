@@ -5,7 +5,7 @@ import { RichWritingEditor } from './RichWritingEditor'
 import { HomePage } from './HomePage'
 import { EnterRefinement } from './enterRefinement'
 import { requestRefinement } from './requestRefinement'
-import { LIVE_DEMO_END } from './liveDemo'
+import { LIVE_DEMO_END, NOTES_ORIGIN } from './liveDemo'
 import { DevApiActivity } from './DevApiActivity'
 import { SyncConflictNotice } from './SyncConflictNotice'
 import { noteParagraphs, paragraphResources, refinementMetadata, type RefinedParagraph, type RefinementEdit } from './refinementState'
@@ -67,7 +67,7 @@ function WritingPage() {
   const navigate = useNavigate()
   const userId = session?.user.id
   const [liveDemoRefinement, setLiveDemoRefinement] = useState(() =>
-    !AUTH_ENABLED && window.location.hostname === 'notes.ideatinglabs.com' && Date.now() < LIVE_DEMO_END
+    !AUTH_ENABLED && window.location.origin === NOTES_ORIGIN && Date.now() < LIVE_DEMO_END
   )
   useEffect(() => {
     if (!liveDemoRefinement) return

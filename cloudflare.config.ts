@@ -1,4 +1,5 @@
 import { bindings, defineConfig } from 'cf/config'
+import { NOTES_ORIGIN } from './src/liveDemo.ts'
 
 const authEnabled = process.env.NOTES_AUTH_ENABLED === 'true'
 
@@ -6,7 +7,7 @@ export default defineConfig({
   accountId: '63ff85300a67b5fe6be015ba4e55d394',
   worker: {
     name: 'notes',
-    domains: ['notes.ideatinglabs.com'],
+    domains: [new URL(NOTES_ORIGIN).hostname],
     workersDev: true,
     previewUrls: false,
     entrypoint: './worker/index.ts',
@@ -16,7 +17,7 @@ export default defineConfig({
     env: {
       DB: bindings.d1({ id: '06d0b496-2252-4a5a-b486-0924eff2f04a', name: 'notes-db' }),
       NOTES_AUTH_ENABLED: bindings.text(String(authEnabled)),
-      NOTES_AUTH_ORIGIN: bindings.text('https://notes.ideatinglabs.com'),
+      NOTES_AUTH_ORIGIN: bindings.text(NOTES_ORIGIN),
       NOTES_AUTH_FROM: bindings.text(process.env.NOTES_AUTH_FROM ?? ''),
       ...(authEnabled && {
         BETTER_AUTH_SECRET: bindings.secret(),
